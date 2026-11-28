@@ -1,7 +1,8 @@
 name: "Auto: announce data"
 
-# 이 파일의 원본은 navi-core 의 scripts/release-repo/announce-data.yml 입니다.
-# 업데이트 저장소(`<제품>-release`)의 `.github/workflows/announce-data.yml` 에 그대로 복사합니다.
+# 이 폴더(navi-core 의 scripts/release-repo/)의 파일 둘이 원본입니다. 업데이트 저장소(`<제품>-release`)에 그대로 복사합니다.
+#   announce-data.yml → .github/workflows/announce-data.yml (이 파일)
+#   judge-data.mjs    → .github/announce/judge-data.mjs (공개해도 되는지의 판정. 이 파일이 부릅니다)
 #
 # `data-<데이터 버전>` 초안을 사람이 공개하면 자동으로 실행합니다.
 # 그 릴리스의 `data.json` 과 `data.json.sig` 로 `current` 의 같은 파일을 교체합니다.
@@ -35,27 +36,37 @@ jobs:
             echo "· '$TAG' is not a data release."
             exit 0
           fi
-          VERSION=${TAG#data-}
 
           mkdir new old
           gh release download "$TAG" --dir new --pattern data.json --pattern data.json.sig
           test "$(wc -c < new/data.json.sig)" -eq 64
-          # 목록이 가리키는 릴리스가 방금 공개한 그 릴리스인지 확인합니다.
-          test "$(node -p 'require("./new/data.json").tag')" = "$TAG"
+          # 판정 파일은 이 실행의 커밋에서 받습니다. 판정의 정본은 navi-core 의 scripts/release-repo/judge-data.mjs 입니다.
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/.github/announce/judge-data.mjs?ref=$GITHUB_SHA" > judge-data.mjs
 
+          # 공개하는 순간 이미 나가 있는 것과 다시 비교합니다.
+          # 옛 초안을 나중에 공개해도 교사의 데이터를 낮은 버전으로 되돌리지 않습니다(경고만 하고 끝납니다).
+          # 스키마·최소 앱 버전이 내려가거나, 앱이 아직 나가지 않았거나, 날짜가 내일보다 뒤인 데이터는 빨갛게 끝나고 `current` 를 바꾸지 않습니다.
+          # 사람이 하는 되돌리기는 파일을 `current` 에 직접 올립니다.
+          OLD=-
+          APP=
           if gh release view current >/dev/null 2>&1; then
-            # 옛 초안을 나중에 공개해도 교사의 데이터를 낮은 버전으로 되돌리지 않습니다.
-            # 사람이 하는 되돌리기는 파일을 `current` 에 직접 올립니다.
-            if gh release view current --json assets --jq '.assets[].name' | grep -qx data.json; then
+            ASSETS=$(gh release view current --json assets --jq '.assets[].name')
+            if echo "$ASSETS" | grep -qx data.json; then
               gh release download current --dir old --pattern data.json
-              NOW=$(node -p 'require("./old/data.json").version')
-              printf '%s' "$NOW" | grep -Eq '^[0-9]{8}$'
-              if [ "$VERSION" -lt "$NOW" ]; then
-                echo "::warning::current already has $NOW — $VERSION is not announced."
-                exit 0
-              fi
+              OLD=old/data.json
             fi
-          else
+            if echo "$ASSETS" | grep -qx app.json; then
+              gh release download current --dir old --pattern app.json
+              APP=old/app.json
+            fi
+          fi
+          OUT=$(node judge-data.mjs "$TAG" new/data.json "$OLD" $APP) || { echo "$OUT"; exit 1; }
+          echo "$OUT"
+          if [ "$(echo "$OUT" | tail -n 1)" != announce ]; then
+            exit 0
+          fi
+
+          if ! gh release view current >/dev/null 2>&1; then
             gh release create current --title current \
               --notes "Automated — do not edit. The app reads these files to check for updates." \
               --latest=false
