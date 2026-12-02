@@ -25,7 +25,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      # 공개 릴리스 저장소(이 사본이 사는 곳). 모든 gh 호출이 --repo 로 이 값을 받는다. gh 의 기본 저장소로 짐작하지 않는다.
+      RELEASE_REPO: ${{ github.repository }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
       - name: Replace the index in current
@@ -38,10 +39,10 @@ jobs:
           fi
 
           mkdir new old
-          gh release download "$TAG" --dir new --pattern data.json --pattern data.json.sig
+          gh release download "$TAG" --repo "$RELEASE_REPO" --dir new --pattern data.json --pattern data.json.sig
           test "$(wc -c < new/data.json.sig)" -eq 64
           # 판정 파일은 이 실행의 커밋에서 받습니다. 판정의 정본은 navi-core 의 scripts/release-repo/judge-data.mjs 입니다.
-          gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/.github/announce/judge-data.mjs?ref=$GITHUB_SHA" > judge-data.mjs
+          gh api -H "Accept: application/vnd.github.raw" "repos/$RELEASE_REPO/contents/.github/announce/judge-data.mjs?ref=$GITHUB_SHA" > judge-data.mjs
 
           # 공개하는 순간 이미 나가 있는 것과 다시 비교합니다.
           # 옛 초안을 나중에 공개해도 교사의 데이터를 낮은 버전으로 되돌리지 않습니다(경고만 하고 끝납니다).
@@ -49,14 +50,14 @@ jobs:
           # 사람이 하는 되돌리기는 파일을 `current` 에 직접 올립니다.
           OLD=-
           APP=
-          if gh release view current >/dev/null 2>&1; then
-            ASSETS=$(gh release view current --json assets --jq '.assets[].name')
+          if gh release view current --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            ASSETS=$(gh release view current --repo "$RELEASE_REPO" --json assets --jq '.assets[].name')
             if echo "$ASSETS" | grep -qx data.json; then
-              gh release download current --dir old --pattern data.json
+              gh release download current --repo "$RELEASE_REPO" --dir old --pattern data.json
               OLD=old/data.json
             fi
             if echo "$ASSETS" | grep -qx app.json; then
-              gh release download current --dir old --pattern app.json
+              gh release download current --repo "$RELEASE_REPO" --dir old --pattern app.json
               APP=old/app.json
             fi
           fi
@@ -66,18 +67,18 @@ jobs:
             exit 0
           fi
 
-          if ! gh release view current >/dev/null 2>&1; then
-            gh release create current --title current \
+          if ! gh release view current --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release create current --repo "$RELEASE_REPO" --title current \
               --notes "Automated — do not edit. The app reads these files to check for updates." \
               --latest=false
           fi
 
           # 서명 → 목록 차례로 하나씩 올립니다. 실패하면 이 실행을 다시 실행합니다.
-          gh release upload current new/data.json.sig --clobber
-          gh release upload current new/data.json --clobber
+          gh release upload current new/data.json.sig --repo "$RELEASE_REPO" --clobber
+          gh release upload current new/data.json --repo "$RELEASE_REPO" --clobber
           # 앱이 만든 `current` 가 초안이면 교사의 앱이 읽지 못합니다. 초안을 공개한 것이 곧 내보내는 일이므로 함께 공개합니다.
-          if [ "$(gh release view current --json isDraft --jq .isDraft)" = "true" ]; then
-            gh release edit current --draft=false --latest=false
+          if [ "$(gh release view current --repo "$RELEASE_REPO" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit current --repo "$RELEASE_REPO" --draft=false --latest=false
           fi
-          gh release edit "$TAG" --latest
+          gh release edit "$TAG" --repo "$RELEASE_REPO" --latest
           echo "· current now points to $TAG."
